@@ -15,4 +15,5 @@ default-groups = ["default"]
 default = [
     "numpy>=1.26",
     "matplotlib>=3.8",
+    "pyserial>=3.5",
 ]
