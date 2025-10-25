@@ -1,0 +1,18 @@
+[project]
+name = "wifi-csi-monitor-tools"
+version = "0.1.0"
+description = "Host utilities for the ESP32-S3 Wi-Fi CSI monitor project."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+wifi-csi-receiver = "tools.csi_receiver:main"
+
+[tool.uv]
+default-groups = ["default"]
+
+[dependency-groups]
+default = [
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+]

@@ -1,0 +1,47 @@
+menu "Wi-Fi CSI Monitor Configuration"
+
+config WIFI_CSI_MONITOR_WIFI_SSID
+    string "Wi-Fi SSID"
+    default "MyWiFiSSID"
+    help
+        SSID of the access point that the ESP32-S3 should join.
+
+config WIFI_CSI_MONITOR_WIFI_PASSWORD
+    string "Wi-Fi Password"
+    default "MyWiFiPassword"
+    help
+        Password for the access point. Leave empty for open networks.
+
+config WIFI_CSI_MONITOR_PING_TARGET
+    string "Ping target IPv4 address"
+    default "192.168.1.1"
+    help
+        IPv4 address of the target to ping periodically. Use the Wi-Fi gateway address to ping the AP.
+
+config WIFI_CSI_MONITOR_UDP_HOST
+    string "CSI receiver host IPv4 address"
+    default "192.168.1.100"
+    help
+        IPv4 address of the host that will receive CSI data over UDP.
+
+config WIFI_CSI_MONITOR_UDP_PORT
+    int "CSI receiver UDP port"
+    range 1 65535
+    default 3333
+    help
+        UDP port on the host that listens for CSI frames.
+
+config WIFI_CSI_MONITOR_PING_INTERVAL_MS
+    int "Ping interval (ms)"
+    range 100 60000
+    default 5000
+    help
+        Delay between successive ping sessions. The firmware sends one ICMP echo request each interval.
+
+config WIFI_CSI_MONITOR_LOG_RAW_DATA
+    bool "Log CSI samples to console"
+    default y
+    help
+        When enabled, the firmware prints CSI metadata and a truncated raw sample to the serial console.
+
+endmenu

@@ -1,0 +1,8 @@
+# Enable Channel State Information capture
+CONFIG_ESP_WIFI_CSI_ENABLED=y
+
+# Increased main task stack for CSI processing and ping tasks
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=7168
+
+# Use INFO as default log level
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

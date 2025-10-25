@@ -1,0 +1,18 @@
+# ESP-IDF build artifacts
+/build/
+/sdkconfig.old
+/sdkconfig
+
+# Python virtual environments and caches
+/.venv/
+/__pycache__/
+*.pyc
+
+# Tooling artifacts
+/.uv/
+
+# Editor/OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
