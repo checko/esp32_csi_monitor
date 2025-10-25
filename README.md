@@ -1,6 +1,11 @@
 # Wi-Fi CSI Monitor (ESP32-S3)
 
-This project connects an ESP32-S3 to a Wi-Fi access point, sends periodic ICMP echo requests to the AP, captures incoming Channel State Information (CSI) frames, and streams CSI metadata over UDP to a host machine. A companion Python tool decodes the binary payloads and prints them in a human-readable format.
+This project connects an ESP32-S3 to a Wi-Fi access point, sends periodic ICMP echo requests to the AP, captures incoming Channel State Information (CSI) frames, and streams CSI metadata to a host machine. Two transports are supported:
+
+- **UART** (default): CSI frames are serialized as CSV records with Base64 payloads on the console UART.
+- **UDP**: legacy mode kept in `main/app_main.c` history for reference (branch `master`).
+
+Companion Python tools decode the data into human-readable summaries, and one script provides a real-time magnitude/phase plot.
 
 ## Prerequisites
 
@@ -18,7 +23,7 @@ This project connects an ESP32-S3 to a Wi-Fi access point, sends periodic ICMP e
    idf.py set-target esp32s3
    ```
 
-2. Configure Wi-Fi credentials, CSI receiver destination, and ping cadence:
+2. Configure Wi-Fi credentials, CSI sampling, and ping cadence:
 
    ```bash
    idf.py menuconfig
@@ -26,8 +31,8 @@ This project connects an ESP32-S3 to a Wi-Fi access point, sends periodic ICMP e
 
    Under **Wi-Fi CSI Monitor Configuration**:
    - Set `Wi-Fi SSID` and `Wi-Fi Password`.
-   - Set `CSI receiver host IPv4 address` to the host running the Python tool.
-   - Confirm the UDP port (default `3333`) matches the Python listener.
+   - Adjust `CSI sample divider` (default `4`) to reduce UART bandwidth by sending every Nth frame.
+   - Set `CSI UART baud rate` if you want a different streaming speed (default `921600`).
    - Adjust the ping interval if desired.
 
 3. Optional defaults are pre-populated in `sdkconfig.defaults`, including enabling CSI capture (`CONFIG_ESP_WIFI_CSI_ENABLED=y`).
@@ -41,17 +46,17 @@ idf.py -p /dev/ttyUSB0 flash monitor
 
 Replace `/dev/ttyUSB0` with the serial port assigned to your board. The firmware logs CSI metadata (truncated preview) and continuous ping results.
 
-## CSI Receiver (Python via uv)
+## CSI Receiver over UART (Python via uv)
 
 1. In a separate terminal on the host machine:
 
    ```bash
    cd wifi_csi_monitor
-   uv run -- python tools/csi_receiver.py --port 3333 --preview-count 16 --iq-stats
+   uv run -- python -m tools.csi_serial_receiver --port /dev/ttyUSB0 --baud 921600 --preview-count 16 --iq-stats
    ```
 
-   - `--bind` (default `0.0.0.0`) lets you restrict the listening interface.
-   - `--show-raw` prints the raw packet bytes in hexadecimal.
+   - `--port` points to the ESP32-S3 serial device.
+   - `--baud` must match the menuconfig UART rate.
    - `--iq-stats` adds per-sample magnitude statistics.
 
 2. The tool prints summaries such as:
@@ -62,15 +67,9 @@ Replace `/dev/ttyUSB0` with the serial port assigned to your board. The firmware
 
 3. Stop the receiver with `Ctrl+C`.
 
-## Real-Time Plot
+## Real-Time Plot (UDP legacy)
 
-For a live view of magnitude and phase across subcarriers:
-
-```bash
-uv run -- python tools/csi_plot.py --bind 0.0.0.0 --port 3333 --phase-unwrap
-```
-
-Close the Matplotlib window (or hit `Ctrl+C` in the terminal) to exit. Use `--pause` to adjust redraw speed.
+The `tools/csi_plot.py` script still expects UDP frames (the behavior of branch `master`). If you need plotting from UART, adapt `csi_plot.py` to consume serial data or port the UDP framing back in.
 
 ## Notes
 

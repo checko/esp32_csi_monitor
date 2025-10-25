@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import argparse
 import socket
-import statistics
+import struct
 import sys
-from tools.csi_common import CsiSample
+from tools.csi_common import CsiSample, describe_sample
 
 
 def parse_args() -> argparse.Namespace:
@@ -45,38 +45,6 @@ def parse_args() -> argparse.Namespace:
         help="Compute aggregate statistics across complex I/Q pairs.",
     )
     return parser.parse_args()
-
-
-def describe_sample(sample: CsiSample, preview_count: int, show_iq_stats: bool) -> str:
-    preview = sample.preview(preview_count)
-    ts_s = sample.ts_us / 1_000_000.0
-    pieces = [
-        f"t={ts_s:.6f}s",
-        f"src={sample.src}",
-        f"dst={sample.dst}",
-        f"rssi={sample.rssi}dBm",
-        f"noise={sample.noise}dBm",
-        f"len={sample.length}",
-        f"ch={sample.channel}",
-        f"sec={sample.secondary}",
-        f"invalid_first={sample.first_word_invalid}",
-        f"data[0:{preview_count}]={preview}",
-    ]
-
-    if show_iq_stats and sample.data:
-        iq_values = list(sample.iq_pairs())
-        if iq_values:
-            magnitudes = [abs(val) for val in iq_values]
-            mean_mag = statistics.fmean(magnitudes)
-            stdev_mag = statistics.pstdev(magnitudes) if len(magnitudes) > 1 else 0.0
-            nonzero_pairs = sum(1 for val in iq_values if val.real or val.imag)
-            stats_parts = [
-                f"|IQ|_mean={mean_mag:.2f}",
-                f"|IQ|_stdev={stdev_mag:.2f}",
-                f"nonzero_pairs={nonzero_pairs}",
-            ]
-            pieces.extend(stats_parts)
-    return " | ".join(pieces)
 
 
 def run_server(args: argparse.Namespace) -> None:

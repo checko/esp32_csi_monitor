@@ -38,9 +38,23 @@ config WIFI_CSI_MONITOR_PING_INTERVAL_MS
     help
         Delay between successive ping sessions. The firmware sends one ICMP echo request each interval.
 
+config WIFI_CSI_MONITOR_SAMPLE_DIVIDER
+    int "CSI sample divider"
+    range 1 64
+    default 4
+    help
+        Forward only one CSI frame out of every N captured frames to limit bandwidth on UART. Set to 1 to stream every capture.
+
+config WIFI_CSI_MONITOR_UART_BAUD
+    int "CSI UART baud rate"
+    range 9600 2000000
+    default 921600
+    help
+        UART baud rate used to stream CSI data. Higher rates reduce backlog but require matching settings on the host.
+
 config WIFI_CSI_MONITOR_LOG_RAW_DATA
     bool "Log CSI samples to console"
-    default y
+    default n
     help
         When enabled, the firmware prints CSI metadata and a truncated raw sample to the serial console.
 

@@ -24,15 +24,14 @@
 #include "ping/ping_sock.h"
 
 #include "lwip/inet.h"
-#include "lwip/sockets.h"
+
+#include "driver/uart.h"
 
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
 
 #define CSI_QUEUE_DEPTH     16
 #define CSI_DATA_MAX_LEN    1024
-#define CSI_PAYLOAD_MAX_LEN 4096
-
 #define TAG "wifi_csi_monitor"
 
 typedef struct {
@@ -45,62 +44,63 @@ typedef struct {
     int8_t data[CSI_DATA_MAX_LEN];
 } csi_sample_t;
 
-typedef struct __attribute__((packed)) {
-    uint64_t timestamp_us;
-    int8_t rssi;
-    int8_t noise_floor;
-    uint8_t channel;
-    uint8_t secondary_channel;
-    uint8_t first_word_invalid;
-    uint8_t reserved;
-    uint16_t data_len;
-    uint8_t src_mac[6];
-    uint8_t dst_mac[6];
-} csi_udp_header_t;
-
 static EventGroupHandle_t s_wifi_event_group;
 static QueueHandle_t s_csi_queue;
 static int s_retry_num;
 static uint32_t s_csi_dropped;
-static int s_udp_socket = -1;
-static struct sockaddr_in s_udp_dest;
 static esp_ping_handle_t s_ping_handle;
+static uint32_t s_sample_counter;
 
-static void close_udp_socket(void)
+static const char s_base64_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static size_t base64_encoded_length(size_t len)
 {
-    if (s_udp_socket >= 0) {
-        shutdown(s_udp_socket, 0);
-        close(s_udp_socket);
-        s_udp_socket = -1;
-    }
+    return ((len + 2) / 3) * 4;
 }
 
-static esp_err_t init_udp_socket(void)
+static void base64_encode(const uint8_t *input, size_t len, char *output)
 {
-    if (s_udp_socket >= 0) {
-        return ESP_OK;
+    size_t out_idx = 0;
+    size_t i = 0;
+
+    while ((len - i) >= 3) {
+        uint32_t triple = ((uint32_t)input[i] << 16) |
+                          ((uint32_t)input[i + 1] << 8) |
+                          (uint32_t)input[i + 2];
+        output[out_idx++] = s_base64_table[(triple >> 18) & 0x3F];
+        output[out_idx++] = s_base64_table[(triple >> 12) & 0x3F];
+        output[out_idx++] = s_base64_table[(triple >> 6) & 0x3F];
+        output[out_idx++] = s_base64_table[triple & 0x3F];
+        i += 3;
     }
 
-    memset(&s_udp_dest, 0, sizeof(s_udp_dest));
-    s_udp_dest.sin_family = AF_INET;
-    s_udp_dest.sin_port = htons(CONFIG_WIFI_CSI_MONITOR_UDP_PORT);
-
-    if (inet_pton(AF_INET, CONFIG_WIFI_CSI_MONITOR_UDP_HOST, &s_udp_dest.sin_addr) != 1) {
-        ESP_LOGE(TAG, "Invalid UDP host IP: %s", CONFIG_WIFI_CSI_MONITOR_UDP_HOST);
-        return ESP_FAIL;
+    size_t rem = len - i;
+    if (rem == 1) {
+        uint32_t triple = ((uint32_t)input[i]) << 16;
+        output[out_idx++] = s_base64_table[(triple >> 18) & 0x3F];
+        output[out_idx++] = s_base64_table[(triple >> 12) & 0x3F];
+        output[out_idx++] = '=';
+        output[out_idx++] = '=';
+    } else if (rem == 2) {
+        uint32_t triple = (((uint32_t)input[i]) << 16) |
+                          (((uint32_t)input[i + 1]) << 8);
+        output[out_idx++] = s_base64_table[(triple >> 18) & 0x3F];
+        output[out_idx++] = s_base64_table[(triple >> 12) & 0x3F];
+        output[out_idx++] = s_base64_table[(triple >> 6) & 0x3F];
+        output[out_idx++] = '=';
     }
 
-    s_udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
-    if (s_udp_socket < 0) {
-        ESP_LOGE(TAG, "Unable to create UDP socket: errno=%d", errno);
-        return ESP_FAIL;
+    output[out_idx] = '\0';
+}
+
+static void configure_uart(void)
+{
+    esp_err_t err = uart_set_baudrate(UART_NUM_0, CONFIG_WIFI_CSI_MONITOR_UART_BAUD);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "UART0 baud rate set to %d", CONFIG_WIFI_CSI_MONITOR_UART_BAUD);
+    } else if (err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Failed to set UART baud rate: %s", esp_err_to_name(err));
     }
-
-    const int opt = 1;
-    setsockopt(s_udp_socket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-    ESP_LOGI(TAG, "CSI UDP sink %s:%d", CONFIG_WIFI_CSI_MONITOR_UDP_HOST, CONFIG_WIFI_CSI_MONITOR_UDP_PORT);
-    return ESP_OK;
 }
 
 static void stop_ping_session(void)
@@ -225,10 +225,13 @@ static void format_mac(const uint8_t *mac, char *buf, size_t buf_len)
 static void csi_consumer_task(void *arg)
 {
     csi_sample_t sample;
-    const size_t header_size = sizeof(csi_udp_header_t);
-    uint8_t *payload = malloc(header_size + CSI_DATA_MAX_LEN);
-    if (!payload) {
-        ESP_LOGE(TAG, "Failed to allocate CSI payload buffer");
+    const size_t max_b64_len = base64_encoded_length(CSI_DATA_MAX_LEN);
+    char *encoded = malloc(max_b64_len + 1);
+    char *line = malloc(max_b64_len + 160);
+    if (!encoded || !line) {
+        ESP_LOGE(TAG, "Failed to allocate CSI buffers");
+        free(encoded);
+        free(line);
         vTaskDelete(NULL);
         return;
     }
@@ -238,35 +241,37 @@ static void csi_consumer_task(void *arg)
             continue;
         }
 
+        if ((s_sample_counter++ % CONFIG_WIFI_CSI_MONITOR_SAMPLE_DIVIDER) != 0) {
+            continue;
+        }
+
+        const size_t encoded_len = base64_encoded_length(sample.len);
+        if (encoded_len > max_b64_len) {
+            ESP_LOGW(TAG, "Encoded CSI length exceeds buffer (%d > %d)", (int)encoded_len, (int)max_b64_len);
+            continue;
+        }
+        base64_encode((const uint8_t *)sample.data, sample.len, encoded);
+
         char src_mac[18];
         char dst_mac[18];
         format_mac(sample.mac, src_mac, sizeof(src_mac));
         format_mac(sample.dmac, dst_mac, sizeof(dst_mac));
 
-        if (s_udp_socket >= 0) {
-            csi_udp_header_t header = {
-                .timestamp_us = sample.timestamp_us,
-                .rssi = sample.rx_ctrl.rssi,
-                .noise_floor = sample.rx_ctrl.noise_floor,
-                .channel = sample.rx_ctrl.channel,
-                .secondary_channel = sample.rx_ctrl.secondary_channel,
-                .first_word_invalid = sample.first_word_invalid ? 1 : 0,
-                .reserved = 0,
-                .data_len = sample.len,
-            };
-            memcpy(header.src_mac, sample.mac, sizeof(header.src_mac));
-            memcpy(header.dst_mac, sample.dmac, sizeof(header.dst_mac));
-
-            memcpy(payload, &header, header_size);
-            memcpy(payload + header_size, sample.data, sample.len);
-
-            ssize_t sent = sendto(s_udp_socket, payload, header_size + sample.len, 0,
-                                  (struct sockaddr *)&s_udp_dest, sizeof(s_udp_dest));
-            if (sent < 0) {
-                ESP_LOGW(TAG, "Failed to send CSI payload over UDP: errno=%d", errno);
-            } else if (sent != (ssize_t)(header_size + sample.len)) {
-                ESP_LOGW(TAG, "Partial CSI payload sent (%d/%d bytes)", (int)sent, (int)(header_size + sample.len));
-            }
+        int written = snprintf(line, max_b64_len + 160,
+                               "CSI,%" PRIu64 ",%d,%d,%u,%u,%u,%u,%s,%s,%s\n",
+                               sample.timestamp_us,
+                               sample.rx_ctrl.rssi,
+                               sample.rx_ctrl.noise_floor,
+                               sample.rx_ctrl.channel,
+                               sample.rx_ctrl.secondary_channel,
+                               sample.first_word_invalid ? 1 : 0,
+                               sample.len,
+                               src_mac,
+                               dst_mac,
+                               encoded);
+        if (written > 0) {
+            fwrite(line, 1, written, stdout);
+            fflush(stdout);
         }
 
 #if CONFIG_WIFI_CSI_MONITOR_LOG_RAW_DATA
@@ -303,7 +308,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         } else {
             xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
         }
-        close_udp_socket();
         stop_ping_session();
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
@@ -311,9 +315,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         s_retry_num = 0;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
 
-        if (init_udp_socket() == ESP_OK) {
-            start_ping_session();
-        }
+        start_ping_session();
     }
 }
 
@@ -406,6 +408,8 @@ void app_main(void)
     } else {
         ESP_ERROR_CHECK(ret);
     }
+
+    configure_uart();
 
     s_csi_queue = xQueueCreate(CSI_QUEUE_DEPTH, sizeof(csi_sample_t));
     if (!s_csi_queue) {
